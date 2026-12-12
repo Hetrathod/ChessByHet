@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chessByHet</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #262421; color: #eee; }
+  h1 { margin: 0 0 4px; font-size: 32px; }
+  .muted { color: #999; }
+  .screen { display: none; }
+  .screen.active { display: block; }
+  .screen.active.game { display: flex; }
+  .center { min-height: 100vh; align-items: center; justify-content: center; }
+  .screen.active.center { display: flex; }
+  .card { background: #312e2b; padding: 32px; border-radius: 12px; width: 340px; text-align: center; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #555;
+          border-radius: 6px; background: #1b1a18; color: #eee; margin-top: 8px; }
+  button { width: 100%; padding: 12px; margin-top: 10px; font-size: 16px; border: 0; border-radius: 6px;
+           background: #5a8f4e; color: #fff; cursor: pointer; }
+  button:hover { background: #6aa45d; }
+  button.secondary { background: #4a4743; }
+  button:disabled { background: #555; cursor: default; }
+  .error { color: #f0c85a; min-height: 20px; margin-top: 12px; }
+  .game { display: flex; gap: 24px; justify-content: center; align-items: flex-start; padding: 24px; }
+  #board { display: grid; grid-template-columns: repeat(8, 70px); grid-template-rows: repeat(8, 70px);
+           border: 4px solid #1b1a18; }
+  .sq { display: flex; align-items: center; justify-content: center; font-size: 56px; cursor: pointer;
+        user-select: none; position: relative; }
+  .light { background: #f0d9b5; } .dark { background: #b58863; }
+  .last { background: #cdd26a !important; }
+  .selected { background: #f6f669 !important; }
+  .check { background: #e0463c !important; }
+  .target::after { content: ""; position: absolute; width: 22px; height: 22px; border-radius: 50%;
+                   background: rgba(60, 70, 30, 0.45); }
+  .target.capture::after { width: 66px; height: 66px; background: none; border: 6px solid rgba(60, 70, 30, 0.45);
+                           box-sizing: border-box; }
+  .w { color: #fff; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  .b { color: #111; text-shadow: 0 0 2px #fff; }
+  .panel { width: 260px; background: #312e2b; border-radius: 12px; padding: 20px; }
+  .panel p { margin: 8px 0; }
+  .code { font-size: 28px; letter-spacing: 4px; font-weight: bold; }
+  .status { font-size: 18px; margin: 14px 0; min-height: 24px; }
+</style>
+</head>
+<body>
+
+<div id="lobby" class="screen active center">
+  <div class="card">
+    <h1>chessByHet</h1>
+    <p class="muted">Play chess online with friends</p>
+    <input id="name" maxlength="20" placeholder="Your name" autocomplete="off">
+    <button id="create">Create new game</button>
+    <p class="muted" style="margin-top:22px">Or join a friend's game</p>
+    <input id="code" maxlength="5" placeholder="Game code" autocomplete="off" style="text-transform:uppercase">
+    <button id="join" class="secondary">Join game</button>
+    <div id="lobby-error" class="error"></div>
+  </div>
+</div>
+
+<div id="game" class="screen game">
+  <div id="board"></div>
+  <div class="panel">
+    <p class="muted">Game code</p>
+    <p class="code" id="code-show"></p>
+    <p><span class="muted">White:</span> <span id="white-name">—</span></p>
+    <p><span class="muted">Black:</span> <span id="black-name">—</span></p>
+    <p class="muted" id="you"></p>
+    <div id="status" class="status"></div>
+    <button id="resign" class="secondary">Resign</button>
+    <button id="leave" class="secondary">Leave game</button>
+    <div id="game-error" class="error"></div>
+  </div>
+</div>
+
+<script type="module">
+import { Chess } from "./chess.js";
+
+const $ = (id) => document.getElementById(id);
+const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const NAMES = { w: "White", b: "Black" };
+const chess = new Chess();
+let me = null;          // "white" or "black" once seated
+let state = null;       // last state message from the server
+let selected = null;    // square name like "e2"
+let flipped = false;
+
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+const send = (msg) => ws.send(JSON.stringify(msg));
+
+ws.onopen = () => { $("create").disabled = false; $("join").disabled = false; };
+ws.onclose = () => {
+  $("create").disabled = true; $("join").disabled = true;
+  const message = "Disconnected from the server. Reload the page to play again.";
+  $("lobby-error").textContent = message;
+  $("game-error").textContent = message;
+};
+ws.onerror = () => { $("lobby-error").textContent = "Could not reach the game server."; };
+
+function playerName() {
+  const name = $("name").value.trim();
+  if (!name) { $("lobby-error").textContent = "Enter your name first."; return null; }
+  return name;
+}
+
+$("create").onclick = () => {
+  const name = playerName();
+  if (name) { $("lobby-error").textContent = ""; send({ type: "create", name }); }
+};
+$("join").onclick = () => {
+  const name = playerName();
+  const code = $("code").value.trim().toUpperCase();
+  if (name && code) { $("lobby-error").textContent = ""; send({ type: "join", name, code }); }
+  else if (name) $("lobby-error").textContent = "Enter the game code.";
+};
+$("code").onkeydown = (e) => { if (e.key === "Enter") $("join").onclick(); };
+$("name").onkeydown = (e) => { if (e.key === "Enter") $("create").onclick(); };
+$("resign").onclick = () => { if (state?.status === "playing") send({ type: "resign" }); };
+$("leave").onclick = () => location.reload();
+
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.type === "joined") {
+    me = msg.color;
+    flipped = me === "black";
+    $("code-show").textContent = msg.code;
+    $("lobby").classList.remove("active");
+    $("game").classList.add("active");
+  } else if (msg.type === "state") {
+    state = msg;
+    chess.load(msg.fen);
+    selected = null;
+    render();
+  } else if (msg.type === "error") {
+    if ($("game").classList.contains("active")) $("game-error").textContent = msg.message;
+    else $("lobby-error").textContent = msg.message;
+  }
+};
+
+function render() {
+  const board = $("board");
+  board.innerHTML = "";
+  const last = state?.last_move;
+  const targets = new Map();
+  if (selected) {
+    for (const m of chess.moves({ square: selected, verbose: true })) {
+      targets.set(m.to, !!m.captured);
+    }
+  }
+  const inCheck = chess.in_check();
+  const kingSquare = inCheck ? findKing(chess.turn()) : null;
+
+  for (let i = 0; i < 64; i++) {
+    const row = Math.floor(i / 8), col = i % 8;
+    const file = flipped ? 7 - col : col;
+    const rank = flipped ? row : 7 - row;
+    const name = "abcdefgh"[file] + (rank + 1);
+    const piece = chess.get(name);
+    const div = document.createElement("div");
+    div.className = "sq " + ((file + rank) % 2 === 0 ? "dark" : "light");
+    if (last && (name === last.slice(0, 2) || name === last.slice(2, 4))) div.classList.add("last");
+    if (name === selected) div.classList.add("selected");
+    if (name === kingSquare) div.classList.add("check");
+    if (targets.has(name)) div.classList.add("target", ...(targets.get(name) ? ["capture"] : []));
+    if (piece) {
+      const span = document.createElement("span");
+      span.className = piece.color;
+      span.textContent = GLYPH[piece.type];
+      div.appendChild(span);
+    }
+    div.onclick = () => onSquare(name);
+    board.appendChild(div);
+  }
+  renderPanel();
+}
+
+function findKing(color) {
+  for (const row of chess.board()) for (const p of row) {
+    if (p && p.type === "k" && p.color === color) return p.square;
+  }
+  return null;
+}
+
+function onSquare(name) {
+  $("game-error").textContent = "";
+  if (!myTurn()) { selected = null; render(); return; }
+  if (selected) {
+    // Pawns always promote to a queen, same as the pygame client.
+    const move = chess.moves({ square: selected, verbose: true })
+      .find((m) => m.to === name && (!m.promotion || m.promotion === "q"));
+    if (move) {
+      send({ type: "move", uci: move.from + move.to + (move.promotion ? "q" : "") });
+      selected = null;
+      return;
+    }
+  }
+  const piece = chess.get(name);
+  selected = piece && piece.color === me[0] ? name : null;
+  render();
+}
+
+function myTurn() {
+  return state?.status === "playing" && chess.turn() === me[0];
+}
+
+function renderPanel() {
+  $("white-name").textContent = state?.names?.white ?? "—";
+  $("black-name").textContent = state?.names?.black ?? "—";
+  $("you").textContent = `You play ${NAMES[me[0]]}`;
+  $("resign").disabled = state?.status !== "playing";
+  $("status").textContent = statusText();
+}
+
+function statusText() {
+  if (!state) return "Connecting...";
+  if (state.status === "waiting") return "Waiting for an opponent. Share the code!";
+  if (state.status === "playing") {
+    const turn = myTurn() ? "Your move" : `${NAMES[chess.turn()]} to move`;
+    return turn + (state.in_check ? " (check!)" : "");
+  }
+  const labels = {
+    checkmate: "Checkmate", stalemate: "Stalemate", draw: "Draw",
+    resigned: "Resigned", disconnected: "Opponent left",
+  };
+  const result = state.winner ? `${state.winner[0].toUpperCase() + state.winner.slice(1)} wins` : "Draw";
+  return `${labels[state.status] ?? state.status}: ${result}`;
+}
+</script>
+</body>
+</html>
