@@ -1,5 +1,7 @@
 flask>=3.0
 flask-sock>=0.7
 python-chess>=1.11
+gunicorn>=23
+gevent>=24
 # websockets is only used by the tests
 websockets>=13
